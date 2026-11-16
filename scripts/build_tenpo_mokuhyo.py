@@ -12,15 +12,16 @@ TAB = "店舗目標"
 OLD = "店舗目標(旧)"
 
 # 店舗 → (目標列index 0-based, 参照元タブの列)
+# 2026-11-16: 解約率タブに浦和列を入れて1ブロック7列になったので、解約数/会員数/解約率の参照列をずらした
+#   解約率タブ … 入会 B-H / 解約 I-O / 会員 P-V / 解約率 W-AC（並び: 川越 大宮 神戸元町 高崎 西宮北口 所沢 浦和）
 STORES = [
-    ("川越",     1,  {"uriage": "B", "keiyaku": "D", "kaiyaku_r": "T", "kaiyaku_n": "H", "kaiin": "N"}),
-    ("大宮",     4,  {"uriage": "C", "keiyaku": "G", "kaiyaku_r": "U", "kaiyaku_n": "I", "kaiin": "O"}),
-    ("高崎",     7,  {"uriage": "E", "keiyaku": "M", "kaiyaku_r": "W", "kaiyaku_n": "K", "kaiin": "Q"}),
-    ("神戸元町", 10, {"uriage": "D", "keiyaku": "J", "kaiyaku_r": "V", "kaiyaku_n": "J", "kaiin": "P"}),
-    ("西宮北口", 13, {"uriage": "F", "keiyaku": "P", "kaiyaku_r": "X", "kaiyaku_n": "L", "kaiin": "R"}),
-    ("所沢",     16, {"uriage": "G", "keiyaku": "S", "kaiyaku_r": "Y", "kaiyaku_n": "M", "kaiin": "S"}),
-    # 浦和は新店。売上/契約率/解約率タブに列ができたら参照を書いて自動反映に切り替える
-    ("浦和",     19, {}),
+    ("川越",     1,  {"uriage": "B", "keiyaku": "D", "kaiyaku_r": "W",  "kaiyaku_n": "I", "kaiin": "P"}),
+    ("大宮",     4,  {"uriage": "C", "keiyaku": "G", "kaiyaku_r": "X",  "kaiyaku_n": "J", "kaiin": "Q"}),
+    ("高崎",     7,  {"uriage": "E", "keiyaku": "M", "kaiyaku_r": "Z",  "kaiyaku_n": "L", "kaiin": "S"}),
+    ("神戸元町", 10, {"uriage": "D", "keiyaku": "J", "kaiyaku_r": "Y",  "kaiyaku_n": "K", "kaiin": "R"}),
+    ("西宮北口", 13, {"uriage": "F", "keiyaku": "P", "kaiyaku_r": "AA", "kaiyaku_n": "M", "kaiin": "T"}),
+    ("所沢",     16, {"uriage": "G", "keiyaku": "S", "kaiyaku_r": "AB", "kaiyaku_n": "N", "kaiin": "U"}),
+    ("浦和",     19, {"uriage": "H", "keiyaku": "V", "kaiyaku_r": "AC", "kaiyaku_n": "O", "kaiin": "V"}),
 ]
 NCOL = 22  # A..V
 HEAD = 3
