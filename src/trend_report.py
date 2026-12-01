@@ -6,8 +6,10 @@
 構成:
   ① 店舗別 契約率の推移(折れ線・全店平均ライン付き)
   ② 店舗ごとのスタッフ別 契約率(月次ヒートマップ表・平均列付き)
+  ③ 店舗の解約率の推移(折れ線＋表・全店平均つき / 2026-12-01追加)
 
 データ: 各店舗集計表の R{令和}.{月}LTV シート(店舗合計 D4/G4/H4 + スタッフ別ブロック)。
+      解約率は「ピラティス実績全部」の「解約率」タブ(解約数・月末時点会員数)。
 「直近確定月」= データが存在する最新の月(=月初なら前月まで、翌年1月なら前年12月まで)。
 
 使い方:
@@ -90,6 +92,68 @@ def gather(gc, year: int) -> dict:
                     c += 8
         out[store["id"]] = rec
     return out
+
+
+CHURN_SSID = "1K0_PP4mGQBHzzKYOo2E8bulcwSJJVShS8JK875bdoZA"  # ピラティス実績全部
+
+
+def gather_churn(gc, year: int, data: dict) -> None:
+    """「ピラティス実績全部」の「解約率」タブから 月×店舗 の解約数・月末会員数を取り、
+    data[sid]["churn"] = {m: {num=解約数, den=月末会員数}} として入れる。
+    列は1・2行目の見出し(解約数/月末時点会員数 × 店舗名)から探す(列追加に強くする)。
+    書き込み時の列ズレ行を拾わないよう、同じ行の「解約率」列と 解約数÷会員数 が
+    合わない店舗はその月を捨てる。"""
+    import time
+    for sid in ORDER:
+        data.setdefault(sid, {"name": NAME6[sid], "total": {}, "staff": {}})["churn"] = {}
+    vals = None
+    for i in range(4):
+        try:
+            ws = gc.open_by_key(CHURN_SSID).worksheet("解約率")
+            vals = ws.get_all_values()  # A列の月は日付型なので表示どおり("2026年11月")で読む
+            break
+        except Exception as e:
+            print(f"  ⚠️ 解約率タブ取得失敗({i+1}/4): {e}")
+            time.sleep(30)
+    if not vals or len(vals) < 3:
+        print("  ⚠️ 解約率データなし → 解約率欄は空で出す")
+        return
+    r1, r2 = vals[0], vals[1]
+    blocks, cur = {}, None
+    for c in range(len(r2)):
+        h = str(r1[c]).strip() if c < len(r1) else ""
+        if h:
+            cur = h
+        nm = str(r2[c]).split("\n")[0].strip()
+        if cur and nm:
+            blocks.setdefault(cur, {})[nm] = c
+    cb, mb, rb = blocks.get("解約数", {}), blocks.get("月末時点会員数", {}), blocks.get("解約率", {})
+    for row in vals[2:]:
+        lab = str(row[0]).strip() if row else ""
+        mm = re.fullmatch(rf"{year}年(\d{{1,2}})月", lab)
+        if not mm:
+            continue
+        m = int(mm.group(1))
+        for sid in ORDER:
+            nm = NAME6[sid]
+            if nm not in cb or nm not in mb:
+                continue
+            cv = row[cb[nm]] if cb[nm] < len(row) else ""
+            mv = row[mb[nm]] if mb[nm] < len(row) else ""
+            if cv == "" or mv == "":
+                continue
+            cancels, members = safe_int(str(cv)), safe_int(str(mv))
+            if members <= 0:
+                continue
+            rv = str(row[rb[nm]]).strip() if nm in rb and rb[nm] < len(row) else ""
+            try:
+                rate = float(rv.rstrip("%")) / 100 if rv.endswith("%") else None
+            except ValueError:
+                rate = None
+            if rate is not None and abs(rate - cancels / members) > 0.0015:
+                print(f"  ⚠️ 解約率タブ {lab} {nm}: 列ズレの疑い(解約{cancels}/会員{members}≠{rv}) → 除外")
+                continue
+            data[sid]["churn"][m] = {"num": cancels, "den": members}
 
 
 def last_month_with_data(data: dict) -> int:
@@ -203,6 +267,102 @@ def line_chart(data, sid, months, content_w):
     return "".join(p)
 
 
+# ━━━━━━━━━━━━━━━━━ 解約率 ━━━━━━━━━━━━━━━━━
+# 解約率は低いほど良い: 緑=3%未満 / 橙=3〜5%未満 / 赤=5%以上
+def churn_class(num, den):
+    if den == 0:
+        return "none"
+    r = num / den * 100
+    return "good" if r < 3 else ("mid" if r < 5 else "zero")
+
+
+def pct1(num, den):
+    return "—" if den == 0 else f"{num/den*100:.1f}%"
+
+
+def churn_cell(md, extra=""):
+    if not md or md.get("den", 0) == 0:
+        return f'<td class="c c-none{extra}">—</td>'
+    cls = churn_class(md["num"], md["den"])
+    return (f'<td class="c c-{cls}{extra}">{pct1(md["num"], md["den"])}'
+            f'<span class="f">{md["num"]}/{md["den"]}</span></td>')
+
+
+def all_store_churn(data, m):
+    tc = tn = 0
+    for sid in ORDER:
+        md = _get(data.get(sid, {}).get("churn", {}), m)
+        if md:
+            tc += md["num"]; tn += md["den"]
+    return {"num": tc, "den": tn}
+
+
+def churn_chart(data, sid, months, content_w):
+    """1店舗分の解約率の折れ線(当店=太線・値ラベル / 全店平均=点線)"""
+    W, H = content_w, 320
+    PADL, PADR, PADT, PADB = 70, 230, 30, 50
+    plotW, plotH = W - PADL - PADR, H - PADT - PADB
+    n = len(months)
+    col = LINE_COLORS[sid]
+    ch = data.get(sid, {}).get("churn", {})
+    pts = [(m, _get(ch, m)["num"] / _get(ch, m)["den"] * 100)
+           for m in months if _get(ch, m) and _get(ch, m)["den"] > 0]
+    apts = []
+    for m in months:
+        a = all_store_churn(data, m)
+        if a["den"]:
+            apts.append((m, a["num"] / a["den"] * 100))
+    top = max([v for _, v in pts + apts] + [8])
+    top = int(-(-top * 1.15 // 2) * 2)  # 2%刻みで切り上げ
+    step = 2 if top <= 12 else 4
+
+    def x(m):
+        i = months.index(m)
+        return PADL + (i / (n - 1) * plotW if n > 1 else plotW / 2)
+
+    def y(v):
+        return PADT + (1 - v / top) * plotH
+
+    p = [f'<svg viewBox="0 0 {W} {H}" xmlns="http://www.w3.org/2000/svg" class="chart">']
+    for gv in range(0, top + 1, step):
+        yy = y(gv)
+        p.append(f'<line x1="{PADL}" y1="{yy:.0f}" x2="{PADL+plotW}" y2="{yy:.0f}" stroke="#E7DECF" stroke-width="1"/>')
+        p.append(f'<text x="{PADL-12}" y="{yy+6:.0f}" class="ax" text-anchor="end">{gv}%</text>')
+    for m in months:
+        p.append(f'<text x="{x(m):.0f}" y="{PADT+plotH+30:.0f}" class="ax" text-anchor="middle">{m}月</text>')
+    if len(apts) >= 2:
+        d = " ".join(f"{x(m):.1f},{y(v):.1f}" for m, v in apts)
+        p.append(f'<polyline points="{d}" fill="none" stroke="#B7AC9C" stroke-width="2.5" stroke-dasharray="7 5" stroke-linejoin="round"/>')
+    for m, v in apts:
+        p.append(f'<circle cx="{x(m):.1f}" cy="{y(v):.1f}" r="3.5" fill="#B7AC9C"/>')
+    if len(pts) >= 2:
+        d = " ".join(f"{x(m):.1f},{y(v):.1f}" for m, v in pts)
+        p.append(f'<polyline points="{d}" fill="none" stroke="{col}" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>')
+    for m, v in pts:
+        p.append(f'<circle cx="{x(m):.1f}" cy="{y(v):.1f}" r="7" fill="#fff" stroke="{col}" stroke-width="3.5"/>')
+        p.append(f'<text x="{x(m):.1f}" y="{y(v)-17:.1f}" class="ptval" fill="{col}" text-anchor="middle">{v:.1f}%</text>')
+    lx, ly = PADL + plotW + 66, PADT + 14
+    p.append(f'<rect x="{lx}" y="{ly-13}" width="20" height="6" rx="3" fill="{col}"/>')
+    p.append(f'<text x="{lx+28}" y="{ly-4}" class="lg" font-weight="900">{data.get(sid, {}).get("name","")}</text>')
+    ly += 32
+    p.append(f'<line x1="{lx}" y1="{ly-10}" x2="{lx+20}" y2="{ly-10}" stroke="#B7AC9C" stroke-width="3" stroke-dasharray="6 4"/>')
+    p.append(f'<text x="{lx+28}" y="{ly-4}" class="lg">全店平均</text>')
+    p.append('</svg>')
+    return "".join(p)
+
+
+def churn_table(data, sid, months):
+    ch = data.get(sid, {}).get("churn", {})
+    head = "".join(f"<th>{m}月</th>" for m in months) + '<th class="avgcol-h">平均</th>'
+    own = "".join(churn_cell(_get(ch, m)) for m in months)
+    allm = {m: all_store_churn(data, m) for m in months}
+    allr = "".join(churn_cell(allm[m]) for m in months)
+    return (f'<table><thead><tr><th class="nm-h"></th>{head}</tr></thead><tbody>'
+            f'<tr class="total-row"><td class="nm">店舗全体</td>{own}{churn_cell(avg_md(ch, months), " avgcol")}</tr>'
+            f'<tr><td class="nm">全店平均</td>{allr}{churn_cell(avg_md(allm, months), " avgcol")}</tr>'
+            f'</tbody></table>')
+
+
 def store_table(data, sid, months):
     st = data.get(sid, {})
     tot, staff = st.get("total", {}), st.get("staff", {})
@@ -234,6 +394,9 @@ def build_html(data, sid, year, months):
     avg_txt = pct(a["num"], a["den"])
     last = months[-1] if months else 0
     table = store_table(data, sid, months)
+    ca = avg_md(st.get("churn", {}), months)
+    churn_badge = (f'<span class="avgbadge churnbadge">平均解約率 {pct1(ca["num"], ca["den"])}'
+                   f'<span class="ab-f">{ca["num"]}/{ca["den"]}</span></span>') if ca["den"] else ""
     return f"""<!doctype html><html lang="ja"><head><meta charset="utf-8"><style>
   * {{ margin:0; padding:0; box-sizing:border-box; }}
   :root {{ --bg:#FDFBF7; --ink:#4A3F35; --sub:#9A8B79; --bronze:#9C7A5B; --gold:#C9962F;
@@ -278,19 +441,24 @@ def build_html(data, sid, year, months):
   .avgcol {{ background:#FBF5E9; border-left:2px solid var(--line); }}
   .avgcol-h {{ background:#FBF5E9; border-left:2px solid var(--line); color:var(--gold-d); font-weight:900; }}
   .total-row .avgcol {{ background:#F4E8CF; }}
+  .badges {{ display:flex; gap:10px; }}
+  .churnbadge {{ background:linear-gradient(135deg,#6E7F8C,#9AA9B3); }}
+  .card .chart + table {{ margin-top:10px; }}
   .footer {{ margin-top:16px; text-align:right; font-size:13px; color:var(--none); }}
 </style></head><body>
   <div class="header">
     <div class="h-left">
       <span class="spark">✳</span><span class="brand">La pilates</span>
       <span class="storename"><span class="dot" style="background:{LINE_COLORS[sid]}"></span>{sname}</span>
-      <span class="sub">{year}年 契約率推移（1〜{last}月）</span>
+      <span class="sub">{year}年 契約率・解約率推移（1〜{last}月）</span>
     </div>
-    <span class="avgbadge">通期平均 {avg_txt}<span class="ab-f">{a['num']}/{a['den']}</span></span>
+    <div class="badges"><span class="avgbadge">通期平均 {avg_txt}<span class="ab-f">{a['num']}/{a['den']}</span></span>{churn_badge}</div>
   </div>
   <div class="card"><div class="card-t">契約率の推移（月次）</div>{line_chart(data, sid, months, content_w)}</div>
   <div class="card"><div class="card-t">スタッフ別 契約率（月次）</div>{table}</div>
-  <div class="footer">色分け　緑=50%以上 / 橙=1〜49% / 赤=0% / 灰=対応なし　｜　各セル下段=契約数/新規数　｜　平均=通期(1〜{last}月)の合計契約÷合計新規</div>
+  <div class="card"><div class="card-t">解約率の推移（月次）</div>{churn_chart(data, sid, months, content_w)}{churn_table(data, sid, months)}</div>
+  <div class="footer">契約率　緑=50%以上 / 橙=1〜49% / 赤=0% / 灰=対応なし　｜　各セル下段=契約数/新規数　｜　平均=通期(1〜{last}月)の合計契約÷合計新規</div>
+  <div class="footer">解約率（低いほど良い）　緑=3%未満 / 橙=3〜5%未満 / 赤=5%以上　｜　各セル下段=解約数/月末会員数　｜　平均=合計解約÷合計会員</div>
 </body></html>"""
 
 
@@ -338,7 +506,7 @@ def upload_pngs(channel_id: str, items, comment: str) -> bool:
             if r2.status_code != 200:
                 print(f"  ⚠️ アップロード失敗: HTTP {r2.status_code}")
                 return False
-            files_meta.append({"id": j["file_id"], "title": f"{NAME6.get(sid, sid)} 契約率推移"})
+            files_meta.append({"id": j["file_id"], "title": f"{NAME6.get(sid, sid)} 契約率・解約率推移"})
         body = {"files": files_meta, "channel_id": channel_id, "initial_comment": comment}
         r3 = requests.post("https://slack.com/api/files.completeUploadExternal",
                            headers={"Authorization": f"Bearer {slack_bot_token()}",
@@ -365,11 +533,11 @@ def already_sent(channel_id, year, last) -> bool:
         r = requests.get("https://slack.com/api/conversations.history",
                          headers={"Authorization": f"Bearer {slack_bot_token()}"},
                          params={"channel": channel_id, "limit": 40, "oldest": oldest}, timeout=15)
-        marker = f"{year}年 契約率推移"
+        markers = (f"{year}年 契約率推移", f"{year}年 契約率・解約率推移")
         submark = f"1〜{last}月"
         for m in r.json().get("messages", []):
             t = m.get("text", "")
-            if marker in t and submark in t:
+            if any(mk in t for mk in markers) and submark in t:
                 return True
     except Exception as e:
         print(f"  ⚠️ 冪等性チェック失敗(続行): {e}")
@@ -407,10 +575,11 @@ def main():
         print("❌ データが取得できませんでした")
         return 1
     months = list(range(1, last + 1))
+    gather_churn(gc, year, data)
     for sid in ORDER:
         t = data.get(sid, {})
         got = sorted(int(m) for m in t.get("total", {}))
-        print(f"  {NAME6.get(sid)}: 月={got} スタッフ{len(t.get('staff',{}))}")
+        print(f"  {NAME6.get(sid)}: 月={got} スタッフ{len(t.get('staff',{}))} 解約率月={sorted(t.get('churn',{}))}")
 
     stamp = now.strftime('%Y%m%d_%H%M%S_%f')
     items = render_store_pngs(data, year, months, stamp)
@@ -434,7 +603,7 @@ def main():
         return 0
     mention = "" if "--silent" in sys.argv else "<!channel>\n"
     names = "・".join(NAME6.get(sid, sid) for sid, _ in items)
-    comment = (f"{mention}:chart_with_upwards_trend: *La pilates {year}年 契約率推移* "
+    comment = (f"{mention}:chart_with_upwards_trend: *La pilates {year}年 契約率・解約率推移* "
                f":chart_with_upwards_trend:\n{year}年 1〜{last}月（確定版・店舗別/スタッフ別・平均つき）\n"
                f"{names}（全{len(items)}店舗）")
     ok = upload_pngs(channel, items, comment)
